@@ -95,10 +95,32 @@ def catalog(state, out_dir, metrics, ledger, verification):
         "omnibus_p_values": {k: v.get("omnibus", {}).get("p_value") for k, v in metrics.get("inference", {}).items()},
         "regression_r_squared": {k: v.get("r_squared") for k, v in metrics.get("regression", {}).items()},
     }
+    sm = summary
+    first_table = state.get("primary_table") or (summary["tables"][0] if summary["tables"] else None)
+    scalar_map = {
+        "p_value": (sm["omnibus_p_values"] or {}).get(first_table),
+        "anova_p_value": (sm["omnibus_p_values"] or {}).get(first_table),
+        "omnibus_p_value": (sm["omnibus_p_values"] or {}).get(first_table),
+        "test_p_value": (sm["omnibus_p_values"] or {}).get(first_table),
+        "test_method": (sm["omnibus_tests"] or {}).get(first_table),
+        "r_squared": (sm["regression_r_squared"] or {}).get(first_table),
+        "n_rows": sm["rows_by_table"].get(first_table),
+        "rows_clean": sm["rows_by_table"].get(first_table),
+        "rows_raw": sm["raw_rows_by_table"].get(first_table),
+        "removed_duplicate_rows": sm["removed_duplicate_rows"],
+        "missing_count": sm["missing_cells"],
+        "missing_cells": sm["missing_cells"],
+        "outlier_count": sm["flagged_outliers"],
+        "outlier_flags": sm["flagged_outliers"],
+        "sql_query_count": sm["sql_queries_ok"],
+        "sql_ok": sm["sql_queries_ok"],
+        "sql_failed": sm["sql_queries_failed"],
+    }
     return {
         "case_id": state.get("case_id"),
         "status": state.get("final_status", "partial"),
         "summary": summary,
+        "scalar_map": scalar_map,
         "artifacts": files,
         "sources": state.get("input_inventory", []),
         "uncertainty": state.get("uncertainty", []),
@@ -135,6 +157,7 @@ def catalog(state, out_dir, metrics, ledger, verification):
         "figure": fig_file,
         "figure_spec": "figure_spec.json",
         "report": "report.md",
+        "answer": "answer.md",
         "verification": "verification.json",
         "evidence_manifest": "evidence_manifest.json",
         "missing_summary": "missing_summary.json",
@@ -149,6 +172,9 @@ def bind_field(name, schema, cat, out_dir, aliases):
         if v not in (None, "", [], {}):
             return v, "exact_alias"
     h = _hint_text(name, schema, out_dir)
+    smap = cat.get("scalar_map", {})
+    if str(name).lower() in smap and smap[str(name).lower()] is not None:
+        return smap[str(name).lower()], "exact_scalar_metric"
     # semantic description matching
     rules = [
         (("report", "报告", ".md", "markdown"), "report"),
@@ -207,15 +233,16 @@ def skeleton(case, out_dir):
 FILE_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:csv|tsv|json|md|txt|png|svg)", re.I)
 
 
-def ensure_contract_files(case, out_dir, cat):
-    """If the contract names explicit filenames, provide real copies of matching produced artifacts."""
+def ensure_contract_files(case, out_dir, cat, state=None):
+    """If the contract or task.md names explicit filenames, provide real copies of matching artifacts."""
     out = Path(out_dir)
     spec = extract_contract(case)
     created = C.load_json(out / "artifact_aliases.json", []) or []
+    task_text = (state or {}).get("task_text", "")
     for name, schema in spec.items():
         desc = _hint_text(name, schema, out_dir)
         candidates = FILE_RE.findall(str(name) + " " + (
-            str(schema.get("description", "")) if isinstance(schema, dict) else str(schema)))
+            str(schema.get("description", "")) if isinstance(schema, dict) else str(schema)) + " " + str(task_text))
         for fn in dict.fromkeys(candidates):
             fn = fn.strip()
             if (out / fn).exists() or fn == "result.json":
@@ -259,7 +286,7 @@ def finalize(case, state, out_dir, metrics=None, ledger=None, verification=None)
     ledger = ledger or C.load_json(out / "cleaning_ledger.json", {}) or {}
     verification = verification or C.load_json(out / "verification.json", {}) or {}
     cat = catalog(state, out_dir, metrics, ledger, verification)
-    created = ensure_contract_files(case, out_dir, cat)
+    created = ensure_contract_files(case, out_dir, cat, state)
     if created:
         state.setdefault("change_records", [])
         state["artifact_aliases"] = created
