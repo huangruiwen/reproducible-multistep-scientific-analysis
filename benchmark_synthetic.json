@@ -1,0 +1,44 @@
+{
+  "baseline": {
+    "anova_p_no_assumptions": 0.2631567965296434,
+    "assumption_checks": 0,
+    "contract_coverage": 0,
+    "figure_spec_bound_to_metrics": false,
+    "mean_imputed_cells": 1,
+    "multiple_comparison_correction": null,
+    "outlier_flagged": 0,
+    "report_number_reconciliation": false,
+    "row_accounting_ledger": false,
+    "rows_after": 12,
+    "rows_raw": 13,
+    "sentinel_semantic_types": 0,
+    "sql_queries_executed": 0
+  },
+  "baseline_method": "sentinel->mean imputation, naive exact dedupe, bare ANOVA without checks/ledger/SQL/report",
+  "deltas": {
+    "avoided_illegal_imputation": -1,
+    "extra_assumption_checks": 4,
+    "extra_outlier_flags": 2,
+    "extra_sql_queries": 3
+  },
+  "disclaimer": "人工合成数据上的朴素基线与本 Skill 对照；不是官方平台分数，也不是正式案例结果。",
+  "fixture": "assets/demo/experiment.csv (13 rows) + generated demo.db",
+  "skill": {
+    "anova_p_with_assumptions": 0.2815595938120562,
+    "assumption_checks": 4,
+    "contract_coverage": 6,
+    "figure_spec_bound_to_metrics": true,
+    "mean_imputed_cells": 0,
+    "multiple_comparison_correction": "declared_in_methodology",
+    "outlier_flagged": 2,
+    "report_number_reconciliation": true,
+    "row_accounting_ledger": true,
+    "rows_after": 12,
+    "rows_raw": 13,
+    "sentinel_semantic_types": 2,
+    "sql_queries_executed": 3,
+    "status": "success",
+    "verification": "10/10 checks passed"
+  },
+  "skill_method": "reproducible-multistep-scientific-analysis v1.0.0 auto pipeline"
+}
