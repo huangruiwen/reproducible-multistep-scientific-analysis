@@ -21,7 +21,17 @@ def fnum(v, digits=4):
         return str(v)
 
 
-def build_report(state, metrics, ledger, selections, dictionary, figspec, sql_results):
+def _csv_rows(path, limit=12):
+    import csv
+    p = Path(path)
+    if not p.exists():
+        return []
+    with p.open("r", encoding="utf-8-sig", newline="") as f:
+        return list(csv.DictReader(f))[:limit]
+
+
+def build_report(state, metrics, ledger, selections, dictionary, figspec, sql_results,
+                 details=None):
     pol = C.load_policy()
     case_id = state.get("case_id") or "unknown"
     lines = []
@@ -52,6 +62,28 @@ def build_report(state, metrics, ledger, selections, dictionary, figspec, sql_re
                      f"{l.get('missing_cells')} | {l.get('parse_failures')} | {l.get('flagged_outlier_cells')} | "
                      f"{'是' if l.get('row_accounting_ok') else '否'} |")
     lines.append("\n逐格细节见 `change_log.csv`、`issues.csv`、`outliers.csv`、`conflicts.csv`；清洗前后分布变化见 `distribution_impact.json`。")
+    details = details or {}
+    outr = details.get("outliers", [])
+    if outr:
+        lines.append("\n**异常标记明细（前 12 条，完整见 `outliers.csv`）**：\n")
+        lines.append("| 表 | 源行 | 字段 | 原值 | 判据 | 决策 |")
+        lines.append("|---|---:|---|---:|---|---|")
+        for o in outr[:12]:
+            lines.append(f"| {o.get('table')} | {o.get('row_id')} | {o.get('field')} | {fnum(o.get('value'))} | {o.get('criterion')} | {o.get('decision')} |")
+    dups = [c for c in details.get("change_log", []) if c.get("action") == "drop_duplicate"]
+    if dups:
+        lines.append("\n**重复删除明细（前 12 条，完整见 `change_log.csv`）**：\n")
+        lines.append("| 表 | 源行 | 依据 |")
+        lines.append("|---|---:|---|")
+        for c in dups[:12]:
+            lines.append(f"| {c.get('table')} | {c.get('row_id')} | {c.get('basis')} |")
+    iss = details.get("issues", [])
+    if iss:
+        lines.append("\n**解析/质量问题明细（前 12 条）**：\n")
+        lines.append("| 表 | 源行 | 字段 | 原值 | 类型 |")
+        lines.append("|---|---:|---|---|---|")
+        for i in iss[:12]:
+            lines.append(f"| {i.get('table')} | {i.get('row_id')} | {i.get('field')} | {i.get('value')} | {i.get('type')}:{i.get('detail')} |")
 
     lines.append("\n## 3. 描述统计（总体）\n")
     for tname, ov in metrics.get("overall", {}).items():
@@ -84,6 +116,11 @@ def build_report(state, metrics, ledger, selections, dictionary, figspec, sql_re
             lines.append("  解释：在本样本量与检验方法下检出显著组间差异（p<0.05）。")
         else:
             lines.append("  解释：在本样本量与检验方法下未检出显著组间差异（不等于证明无差异）。")
+        sens = inf.get("sensitivity") or {}
+        if sens:
+            lines.append("- 参数/非参数稳健性对照：" +
+                         "; ".join(f"{k}={fnum(v.get('p_value'))}" for k, v in sens.items() if isinstance(v, dict)) +
+                         f"；结论一致={'是' if sens.get('conclusion_agreement') else '否'}。")
         post = inf.get("posthoc") or inf.get("pairwise") or []
         if post:
             lines.append("\n| 组A | 组B | 统计量/差值 | 原始 p | 校正 p | 方法 | 显著 |")
@@ -108,6 +145,10 @@ def build_report(state, metrics, ledger, selections, dictionary, figspec, sql_re
             lines.append(f"- `{tname}` 回归未执行：{reg.get('reason')}")
     sq = metrics.get("sql", {})
     lines.append(f"- SQLite 查询：共 {sq.get('n_queries', 0)} 条，成功 {sq.get('n_ok', 0)}，失败 {sq.get('n_failed', 0)}；逐字 SQL 与结果见 `sql_results.json`。")
+    for q in sql_results[:4]:
+        lines.append(f"  - `{q.get('sql')}` → {q.get('status')}，返回 {q.get('row_count', 0)} 行" +
+                     (f"，错误：{q.get('error')}" if q.get("status") == "failed" else
+                      f"；首行={q.get('rows', [[]])[0][:8]}" if q.get("rows") else ""))
 
     lines.append("\n## 6. 图表与同源说明\n")
     if figspec.get("status") == "ok":
@@ -123,6 +164,10 @@ def build_report(state, metrics, ledger, selections, dictionary, figspec, sql_re
     unc = state.get("uncertainty", [])
     fails = state.get("failures", [])
     lines.append(f"- 未决/不确定项 {len(unc)} 条，执行失败 {len(fails)} 条；详情见 `result.json` 的 `uncertainty`/`failures` 与 `run_log.txt`。")
+    for u in unc[:10]:
+        lines.append(f"  - 不确定性[{u.get('type', 'general')}]：{u.get('detail')}")
+    for fl in fails[:10]:
+        lines.append(f"  - 执行失败[{fl.get('stage', 'unknown')}]：{fl.get('error') or fl.get('sql', '')}")
     lines.append("- 适用边界：仅对实际读入的表与 SQL 结果作描述与推断；不填补未授权缺失、不推断总体以外的因果、不代替实验设计判断。")
     lines.append(f"- 复跑：`python /skills/weekly-skill/scripts/run.py auto --input /input --work /app/work --out /app/output`（策略版本 {pol['policy_version']}）。")
 
@@ -156,12 +201,71 @@ def run(work_dir, out_dir):
     dictionary = C.load_json(out / "data_dictionary.json", {}) or {}
     figspec = C.load_json(out / "figure_spec.json", {}) or {}
     sql_results = C.load_json(out / "sql_results.json", []) or []
-    text, compact = build_report(state, metrics, ledger, selections, dictionary, figspec, sql_results)
+    details = {"outliers": _csv_rows(out / "outliers.csv"),
+               "change_log": _csv_rows(out / "change_log.csv", 200),
+               "issues": _csv_rows(out / "issues.csv")}
+    text, compact = build_report(state, metrics, ledger, selections, dictionary, figspec, sql_results, details)
     (out / "report.md").write_text(text, encoding="utf-8")
     C.dump_json(out / "report_metrics.json", compact)
-    state.update({"stage": "report", "report_bytes": len(text.encode("utf-8"))})
+    answer = build_answer(state, metrics, ledger, selections, figspec, sql_results)
+    (out / "answer.md").write_text(answer, encoding="utf-8")
+    state.update({"stage": "report", "report_bytes": len(text.encode("utf-8")),
+                  "answer_bytes": len(answer.encode("utf-8"))})
     C.dump_json(work / "pipeline_state.json", state)
     return state
+
+
+def build_answer(state, metrics, ledger, selections, figspec, sql_results):
+    """Concise checkpoint-by-checkpoint answers tied to actual computed numbers."""
+    lines = ["# 案例任务逐条答复（同源摘要，详见 report.md 与 metrics.json）\n",
+             "- case_id：`%s`" % state.get("case_id"),
+             "- 输入表：%s；清洗后行数：%s；行数守恒：%s" % (
+                 ", ".join("`%s`" % k for k in ledger),
+                 {k: v.get("clean_rows") for k, v in ledger.items()},
+                 all(v.get("row_accounting_ok") for v in ledger.values())),
+             "- 缺失格：%s；去重行：%s；异常标记格：%s；解析失败：%s" % (
+                 sum(v.get("missing_cells", 0) for v in ledger.values()),
+                 sum(v.get("duplicate_rows_removed", 0) for v in ledger.values()),
+                 sum(v.get("flagged_outlier_cells", 0) for v in ledger.values()),
+                 sum(v.get("parse_failures", 0) for v in ledger.values())),
+             "- 清洗规则与依据：`rules.json`、`change_log.csv`、`cleaning_ledger.json`；未授权缺失不填补、异常只标记。\n",
+             "## 统计检验与假设\n"]
+    for t, inf in metrics.get("inference", {}).items():
+        sel = selections.get(t, {})
+        om = inf.get("omnibus", {}) or {}
+        sens = inf.get("sensitivity") or {}
+        lines.append("- `%s`：目标 `%s`、分组 `%s`；正态性 %s；方差齐性 p=%s；选用 %s，统计量=%s，p=%s%s。" % (
+            t, inf.get("target"), sel.get("group_column"),
+            "、".join("%s p=%s" % (k, fnum(v.get("p_value"))) for k, v in sel.get("assumptions", {}).get("normality", {}).items()),
+            fnum(sel.get("assumptions", {}).get("variance_homogeneity", {}).get("p_value")),
+            om.get("method"), fnum(om.get("statistic")), fnum(om.get("p_value")),
+            "；参数/非参数结论一致=%s" % sens.get("conclusion_agreement") if sens else ""))
+        lines.append("  选择依据：%s" % sel.get("rationale"))
+    lines.append("\n## 关联与回归\n")
+    for t, reg in metrics.get("regression", {}).items():
+        if "r_squared" in reg:
+            lines.append("- `%s`：完全样本 OLS（n=%s，排除缺失行 %s）R²=%s，调整 R²=%s。" % (
+                t, reg.get("complete_case_n"), reg.get("excluded_incomplete_rows"),
+                fnum(reg.get("r_squared")), fnum(reg.get("adjusted_r_squared"))))
+    lines.append("\n## 数据库查询与图表\n")
+    lines.append("- SQL：共 %s 条，成功 %s，失败 %s；逐字 SQL 与结果见 `sql_results.json`。" % (
+        metrics.get("sql", {}).get("n_queries"), metrics.get("sql", {}).get("n_ok"),
+        metrics.get("sql", {}).get("n_failed")))
+    if figspec.get("status") == "ok":
+        lines.append("- 图表：%s（%s），误差=%s，绑定 %s，文件 %s。" % (
+            figspec["chart_type"], figspec["selection_rationale"], figspec["error_representation"],
+            ", ".join("`%s`" % k for k in figspec.get("bound_metric_keys", [])),
+            ", ".join("`%s`" % f for f in figspec.get("files", []))))
+    lines.append("\n## 不确定性与失败状态\n")
+    for u in state.get("uncertainty", []):
+        lines.append("- [%s] %s" % (u.get("type", "general"), u.get("detail")))
+    for fl in state.get("failures", []):
+        lines.append("- 失败[%s] %s" % (fl.get("stage", "unknown"), fl.get("error") or fl.get("sql", "")))
+    if not state.get("failures"):
+        lines.append("- 无执行失败。")
+    lines.append("\n> 核验结果：`verification.json` — %s；状态 `result.json.status`。所有数字来自 `metrics.json`，可独立重算。" %
+                 state.get("verification_summary", "见 verification.json"))
+    return "\n".join(lines) + "\n"
 
 
 def main():
