@@ -1,0 +1,16 @@
+{
+  "case_id": "synthetic_demo_msa_v1",
+  "note": "人工合成示例，仅用于演示接口，不是任何正式案例答案",
+  "group_by": "treatment",
+  "target": "response_mg_L",
+  "sentinels": ["-999", "NA"],
+  "queries": ["SELECT treatment, COUNT(*) AS n, AVG(response_mg_L) AS mean_response FROM measurements GROUP BY treatment ORDER BY treatment"],
+  "output_contract": {
+    "cleaned_data": "path of cleaned CSV table",
+    "statistics": "descriptive and inferential statistics",
+    "sql_results": "SQL query results",
+    "chart": "rendered figure path",
+    "report": "analysis report path",
+    "quality_checks": "independent verification results"
+  }
+}
