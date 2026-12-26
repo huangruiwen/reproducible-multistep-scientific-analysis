@@ -45,12 +45,6 @@ python "$SKILL_DIR/scripts/run.py" auto \
 5. `report.py`：由 `metrics.json` 回填 `report.md`，内嵌 `<<<REPORT_METRICS_JSON>>>`；`contract.py` 将 `output_contract` 逐字段映射到真实值/真实产物路径。
 6. `verify.py`：独立从原快照与规则重放、重读清洗表与报告、核对行数守恒/统计重算/报告一致/图表绑定/契约覆盖，输出 `verification.json`，最终写 `result.json`。
 
-### Agent 执行清单（必做，避免只跑命令不解释）
-
-1. **实名读输入**：先读取 `/input/case.json`、`task.md`、数据字典与全部表头，确认 `case_id`、`output_contract`、分组/目标列、显式 SQL 与清洗口径；不要把文件名当成数据语义。
-2. **运行确定性管线**：执行上面的 `auto` 命令；若任务书明确要求的列、检验、图型或 SQL 与自动推断不一致，编辑 `/app/work/rules.json`（逐条写 `basis`）后按下述分步命令重跑 `clean` 及下游阶段。
-3. **回读并逐条答复**：回读 `/app/output/rules.json`、`test_selection.json`、`metrics.json`、`sql_results.json`、`verification.json`、`answer.md`，在最终回复中按任务书逐条回答每个子问题，并引用具体数字与产物路径；若 `status` 非 `success` 或存在 `uncertainty`/`failures`，必须显式说明边界，不得粉饰。
-
 若需人工调整规则或补充特定统计，可分步执行（每步均读写 `/app/work` 的 JSON 状态）：
 
 ```bash
@@ -90,7 +84,6 @@ python "$SKILL_DIR/scripts/run.py" step --stage finalize --input /input --work /
 - **方法选择树**（写入 `test_selection.json` 的 `rationale`）：
   - 2 组 + 正态且方差齐 → Student/Welch t 检验 + Cohen's d；否则 Mann-Whitney U + rank-biserial 效应量。
   - ≥3 组 + 正态且方差齐 → 单因素 ANOVA（`F, df1, df2, p`）+ η²；否则 Kruskal-Wallis（`H, df, p`）+ ε²。
-  - **参数/非参数双路线稳健性**：始终并行计算两条路线写入 `sensitivity`，报告结论是否一致；小样本（任一组 `n<20`）与结论不一致自动记入 `uncertainty`。
   - 总体显著后做事后两两比较：scipy 可用时 Tukey HSD，否则 Welch t / Mann-Whitney + **Holm 校正**，并注明替代原因。
   - 数值-数值关系：Pearson（正态/线性）与 Spearman（秩/单调）并列，给 `r/t/p/n` 与斜率；多元关系用带截距 OLS 线性回归（R²、调整 R²、系数标准误与 t/p、残差摘要），奇异矩阵或 `n<=k+1` 拒绝拟合并说明。
 - **多重比较与可解释性**：所有 p 值标注是否校正及校正方法；`p>=0.05` 不得写成「证明无差异」，写成「在本样本与检验功效下未检出显著差异」；相关不等于因果。
@@ -126,7 +119,7 @@ python "$SKILL_DIR/scripts/run.py" step --stage finalize --input /input --work /
 | `metrics.json` / `methodology.json` / `test_selection.json` | 唯一数字源与统计方法/假设校验/选择依据 |
 | `sql_results.json` / `sql_results.csv` | 逐字 SQL、表结构、结果行与失败原因 |
 | `figure.png` / `figure.svg` / `figure_spec.json` | 真实图表与同源规格（按可用渲染器产出） |
-| `report.md` / `answer.md` / `report_metrics.json` | 组会级报告（数字回填）、逐条任务答复与同源指标块 |
+| `report.md` / `report_metrics.json` | 组会级报告（数字回填）与同源指标块 |
 | `verification.json` / `evidence_manifest.json` / `run_manifest.json` / `run_log.txt` | 独立重算对账、SHA-256 清单、运行环境与降级记录 |
 
 ## 4. `result.json` 契约与状态
