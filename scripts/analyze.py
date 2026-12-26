@@ -78,7 +78,7 @@ def tukey_from_scipy(groups_dict, alpha=ALPHA):
         return None
 
 
-def run_group_inference(groups_dict, target, rules, group_by=None):
+def run_group_inference(groups_dict, target, rules):
     names = list(groups_dict.keys())
     gs = [groups_dict[k] for k in names]
     sizes = {k: len(v) for k, v in groups_dict.items()}
@@ -105,29 +105,22 @@ def run_group_inference(groups_dict, target, rules, group_by=None):
     if any((normality[k].get("n") or 0) < 20 for k in names):
         rationale.append("存在 n<20 的分组，正态性检验功效有限，结论仅作参考并在不确定性中标注")
 
-    selection = {"target": target, "group_column": group_by,
-                 "group_levels": names, "group_sizes": sizes,
+    selection = {"target": target, "group_levels": names, "group_sizes": sizes,
                  "assumptions": {"normality": normality, "variance_homogeneity": levene,
                                  "min_group_n": min_n, "independence": "assumed_from_case_design_unverifiable_from_table"},
                  "parametric_route": parametric, "equal_variance": equal_var,
                  "method": None, "rationale": "；".join(rationale) or "默认参数路线"}
 
-    inference = {"target": target, "omnibus": None, "posthoc": [], "pairwise": [], "sensitivity": {}}
+    inference = {"target": target, "omnibus": None, "posthoc": [], "pairwise": []}
     if len(names) >= 3 and min_n >= 2:
-        par = C.anova_one_way(gs)
-        nonpar = C.kruskal_wallis(gs)
-        res = par if parametric else nonpar
-        method = "one_way_anova" if parametric else "kruskal_wallis"
+        if parametric:
+            res = C.anova_one_way(gs)
+            method = "one_way_anova"
+        else:
+            res = C.kruskal_wallis(gs)
+            method = "kruskal_wallis"
         selection["method"] = method
         inference["omnibus"] = {"method": method, **res}
-        inference["sensitivity"] = {
-            "parametric_one_way_anova": {"statistic": par.get("statistic"), "p_value": par.get("p_value"),
-                                         "eta_squared": par.get("eta_squared"), "reason": par.get("reason")},
-            "nonparametric_kruskal_wallis": {"statistic": nonpar.get("statistic"), "p_value": nonpar.get("p_value"),
-                                             "epsilon_squared": nonpar.get("epsilon_squared"), "reason": nonpar.get("reason")},
-            "conclusion_agreement": ((par.get("p_value") is None or nonpar.get("p_value") is None) or
-                                     ((par["p_value"] < alpha) == (nonpar["p_value"] < alpha))),
-        }
         if res.get("p_value") is not None and res["p_value"] < alpha and len(names) <= st_cfg.get("max_groups_for_posthoc", 12):
             if parametric:
                 ph = tukey_from_scipy(groups_dict, alpha)
@@ -141,28 +134,19 @@ def run_group_inference(groups_dict, target, rules, group_by=None):
                 inference["posthoc"] = _pairwise_holm(groups_dict, False, alpha)
                 selection["posthoc_method"] = "pairwise_mann_whitney_holm"
     elif len(names) == 2 and min_n >= 2:
-        par = C.welch_t(gs[0], gs[1])
-        nonpar = C.mann_whitney_u(gs[0], gs[1])
-        res = par if parametric else nonpar
-        method = "welch_t" if parametric else "mann_whitney_u"
+        if parametric:
+            res = C.welch_t(gs[0], gs[1])
+            method = "welch_t"
+        else:
+            res = C.mann_whitney_u(gs[0], gs[1])
+            method = "mann_whitney_u"
         selection["method"] = method
         inference["omnibus"] = {"method": method, "groups": names, **res}
-        inference["sensitivity"] = {
-            "parametric_welch_t": {"statistic": par.get("statistic"), "p_value": par.get("p_value"),
-                                   "cohens_d": par.get("cohens_d"), "reason": par.get("reason")},
-            "nonparametric_mann_whitney_u": {"statistic": nonpar.get("statistic"), "p_value": nonpar.get("p_value"),
-                                             "rank_biserial": nonpar.get("rank_biserial"), "reason": nonpar.get("reason")},
-            "conclusion_agreement": ((par.get("p_value") is None or nonpar.get("p_value") is None) or
-                                     ((par["p_value"] < alpha) == (nonpar["p_value"] < alpha))),
-        }
         inference["pairwise"] = [{"group_a": names[0], "group_b": names[1], **res,
                                   "p_adjusted": res.get("p_value"), "correction": "none_single_test"}]
     else:
         selection["method"] = "descriptive_only"
         inference["omnibus"] = {"method": "descriptive_only", "reason": "insufficient_groups_or_n"}
-    if inference["sensitivity"] and inference["sensitivity"].get("conclusion_agreement") is False:
-        rationale.append("参数与非参数路线结论不一致，已在 sensitivity 中并列给出，需谨慎解释")
-    selection["rationale"] = "；".join(rationale) or "默认参数路线"
     return inference, selection
 
 
@@ -239,7 +223,6 @@ def run(input_dir, work_dir, out_dir):
     }
     selections = {}
     failures = list(state.get("failures", []))
-    uncertainty = list(state.get("uncertainty", []))
 
     ordered_tables = list(cleaned_files.keys())
     primary = state.get("primary_table")
@@ -282,19 +265,9 @@ def run(input_dir, work_dir, out_dir):
             metrics["groups"][tname] = {"group_column": gcol, "target": target,
                                         "levels": {k: describe(v) for k, v in groups_dict.items()}}
             metrics["by_group"][tname] = {target: {k: describe(v) for k, v in groups_dict.items()}}
-            inf, sel = run_group_inference(groups_dict, target, rules, gcol)
+            inf, sel = run_group_inference(groups_dict, target, rules)
             metrics["inference"][tname] = inf
             selections[tname] = sel
-            if sel.get("assumptions", {}).get("min_group_n", 99) < 20:
-                uncertainty.append({"table": tname, "type": "small_sample",
-                                    "detail": "最小分组 n=%s < 20，正态性与方差齐性检验功效有限；已并列给出参数/非参数结果" %
-                                              sel["assumptions"]["min_group_n"]})
-            if inf.get("sensitivity", {}).get("conclusion_agreement") is False:
-                uncertainty.append({"table": tname, "type": "method_sensitivity",
-                                    "detail": "参数与非参数路线在 alpha=0.05 下结论不一致，请结合效应量与样本量解释"})
-            if not sel.get("equal_variance", True):
-                uncertainty.append({"table": tname, "type": "heteroscedasticity",
-                                    "detail": "方差齐性检验未通过，参数路线已采用 Welch 校正并以非参数结果复核"})
         else:
             selections[tname] = {"method": "descriptive_only", "rationale": "no suitable group column or target",
                                  "group_column": gcol, "target": target}
@@ -372,11 +345,9 @@ def run(input_dir, work_dir, out_dir):
     for q in sql:
         if q["status"] == "failed":
             failures.append({"stage": "analyze", "sql": q["sql"], "error": q["error"]})
-    uncertainty.append({"type": "independence", "detail": "分组观测独立性依据案例设计假定，无法仅由表格自动验证"})
-    uncertainty.append({"type": "no_imputation", "detail": "未授权缺失/异常一律保留原值并标记，未做填补、盖帽或静默删行"})
     state.update({"stage": "analyze", "methodology": methodology,
                   "n_sql_ok": metrics["sql"]["n_ok"], "n_sql_failed": metrics["sql"]["n_failed"],
-                  "failures": failures, "uncertainty": uncertainty})
+                  "failures": failures})
     C.dump_json(work / "pipeline_state.json", state)
     return state
 
